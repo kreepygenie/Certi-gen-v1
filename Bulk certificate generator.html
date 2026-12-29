@@ -1,0 +1,196 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Bulk certificate generator</title>
+<link href="https://fonts.googleapis.com/css2?family=Great+Vibes&family=Playfair+Display:wght@600&family=Montserrat:wght@500&display=swap" rel="stylesheet">
+<style>
+:root{color-scheme:light;--bg:#e6efec;--glow:#fff;--panel:#ffffffcc;--ink:#1d302b;--mute:#566a64;--line:#c5d6d0;--accent:#2f6b5c;--on:#fff;--gold:#b98a2e}
+@media(prefers-color-scheme:dark){:root{color-scheme:dark;--bg:#0c1715;--glow:#1f3c35;--panel:#14241fcc;--ink:#e6f0ec;--mute:#93aaa2;--line:#2b423b;--accent:#8fcdb9;--on:#0c1d18;--gold:#e0b860}}
+*{box-sizing:border-box}
+body{margin:0;min-height:100vh;background:radial-gradient(ellipse at 65% 30%,var(--glow),var(--bg) 70%) fixed;color:var(--ink);font:15px/1.6 Montserrat,system-ui,sans-serif}
+main{min-height:100vh;display:flex;flex-direction:column;gap:16px;padding:20px 16px;max-width:1240px;margin:auto}
+h1{font:600 clamp(28px,5vw,44px)/1.15 'Playfair Display',serif;margin:0}
+.wrap{flex:1;display:flex;flex-direction:column;gap:18px}
+.stage{display:flex;flex-direction:column;justify-content:center;align-items:center;gap:14px;perspective:1200px;min-width:0}
+canvas{display:none;width:auto;height:auto;max-width:100%;max-height:70vh;touch-action:none;border-radius:6px;box-shadow:0 30px 60px -20px #0007;transition:transform .2s;animation:rise .6s}
+@keyframes rise{from{opacity:0;transform:translateY(24px)}}
+#empty{box-sizing:border-box;display:grid;place-items:center;width:100%;max-width:560px;aspect-ratio:1.414;border:2px solid var(--gold);outline:1px solid var(--gold);outline-offset:-10px;border-radius:4px;color:var(--mute);font:600 20px 'Playfair Display',serif;text-align:center;padding:20px}
+#empty[hidden]{display:none}
+.side{background:var(--panel);border:1px solid var(--line);border-radius:20px;padding:18px;backdrop-filter:blur(12px)}
+.drop{display:block;border:1.5px dashed var(--line);border-radius:14px;padding:14px;margin-bottom:12px;cursor:pointer}
+.drop.over,.drop.done{border-color:var(--accent);border-style:solid}
+input[type=file]{display:block;width:100%;margin-top:6px;color:var(--mute)}
+select,button{font:inherit;color:var(--ink);background:transparent;border:1px solid var(--line);border-radius:10px;padding:9px 14px;cursor:pointer;max-width:100%}
+option{color:#111}
+button.go{width:100%;margin-top:14px;min-height:50px;background:var(--accent);border-color:var(--accent);color:var(--on)}
+:focus-visible{outline:2px solid var(--accent);outline-offset:2px}
+.nav{display:flex;gap:12px;align-items:center}
+#bar{height:5px;width:0;margin-top:12px;background:var(--gold);border-radius:3px;transition:width .2s}
+#status{color:var(--mute);margin:8px 0 0}
+footer{text-align:center;font-size:13px;color:var(--mute)}footer a{color:var(--accent)}
+@media(min-width:860px){.wrap{flex-direction:row;align-items:center}.side{width:320px;flex:none}.stage{order:1;flex:1}}
+@media(prefers-reduced-motion:reduce){*{animation:none!important;transition:none!important}}
+</style>
+</head>
+<body>
+<main>
+<h1>Certificate studio</h1>
+<div class="wrap">
+<div class="side">
+<label class="drop">Drop your certificate design<input type="file" id="design" accept=".pdf,image/png,image/jpeg"></label>
+<label class="drop">Drop your attendee list<input type="file" id="sheet" accept=".xlsx,.xls,.csv"></label>
+<label>Font <select id="font"><option>Playfair Display</option><option>Great Vibes</option><option>Montserrat</option><option>Times New Roman</option><option>Arial</option></select></label>
+<button class="go" id="zip">Download all as ZIP</button>
+<div id="bar"></div>
+<p id="status" role="status">Add a design and a list to begin.</p>
+</div>
+<div class="stage">
+<div id="manual" hidden>Choose a tag, then drag a box over it. <select id="tag" aria-label="Tag"><option>name</option><option>course</option><option>sem</option></select> <button id="clear">Clear boxes</button></div>
+<div id="empty">Your certificate will appear here</div>
+<canvas id="view"></canvas>
+<div class="nav"><button id="prev">Previous</button><span id="who">No people yet</span><button id="next">Next</button></div>
+</div>
+</div>
+<footer>Open sourced by <a href="https://github.com/kreepygenie" target="_blank" rel="noopener">@kreepygenie</a> · MIT License</footer>
+</main>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/3.11.174/pdf.worker.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/xlsx/0.18.5/xlsx.full.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/jspdf/2.5.1/jspdf.umd.min.js"></script>
+<script>
+const $=id=>document.getElementById(id),cv=$('view');
+let img=null,rows=[],boxes=[],start=null,busy=false;
+const say=m=>$('status').textContent=m;
+const norm=s=>{const k=String(s).toLowerCase().replace(/[^a-z]/g,'');return k.startsWith('sem')?'sem':k};
+const value=(r,key)=>{const h=Object.keys(r).find(h=>norm(h)===norm(key));return h?String(r[h]).trim():''};
+function draw(c,r){
+  c.width=img.width;c.height=img.height;
+  const g=c.getContext('2d',{willReadFrequently:true});g.drawImage(img,0,0);
+  for(const b of boxes){
+    const d=g.getImageData(b.x,b.y,Math.max(1,b.w),Math.max(1,b.h)).data;
+    const bg=g.getImageData(Math.max(0,b.x-2),Math.max(0,b.y-2),1,1).data;
+    const dist=i=>Math.abs(d[i]-bg[0])+Math.abs(d[i+1]-bg[1])+Math.abs(d[i+2]-bg[2]);
+    let best=0;for(let i=4;i<d.length;i+=4)if(dist(i)>dist(best))best=i;
+    g.fillStyle=`rgb(${bg[0]},${bg[1]},${bg[2]})`;g.fillRect(b.x-2,b.y-2,b.w+4,b.h+4);
+    const text=value(r,b.key),font=$('font').value;
+    let s=b.h;g.font=`${s}px "${font}", serif`;
+    const w=g.measureText(text).width,max=Math.max(b.w,c.width*.6);
+    if(w>max)g.font=`${s*max/w}px "${font}", serif`;
+    g.fillStyle=`rgb(${d[best]},${d[best+1]},${d[best+2]})`;
+    g.textAlign='center';g.textBaseline='middle';g.fillText(text,b.x+b.w/2,b.y+b.h/2);
+  }
+}
+async function preview(plain){
+  if(!img)return;
+  await document.fonts.load(`40px "${$('font').value}"`).catch(()=>{});
+  cv.style.display='block';$('empty').hidden=true;
+  if(rows.length&&!plain)draw(cv,rows[pos]);
+  else{cv.width=img.width;cv.height=img.height;cv.getContext('2d').drawImage(img,0,0)}
+}
+async function findTags(page,vp){
+  const lines={},m=document.createElement('canvas').getContext('2d');
+  for(const it of (await page.getTextContent()).items){
+    const k=Math.round(it.transform[5]);(lines[k]||=[]).push(it);
+  }
+  for(const items of Object.values(lines)){
+    items.sort((a,b)=>a.transform[4]-b.transform[4]);
+    const str=items.map(i=>i.str).join('');
+    const x0=items[0].transform[4],last=items[items.length-1],width=last.transform[4]+last.width-x0;
+    const size=Math.hypot(items[0].transform[2],items[0].transform[3]);
+    m.font='100px serif';const full=m.measureText(str).width||1;
+    for(const t of str.matchAll(/\{\s*([^{}]+?)\s*\}/g)){
+      const a=x0+width*m.measureText(str.slice(0,t.index)).width/full;
+      const w=width*m.measureText(t[0]).width/full;
+      const [px,py]=vp.convertToViewportPoint(a,items[0].transform[5]);
+      boxes.push({key:t[1],x:Math.round(px),y:Math.round(py-size*vp.scale*.85),w:Math.round(w*vp.scale),h:Math.round(size*vp.scale*1.1)});
+    }
+  }
+}
+$('design').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  boxes=[];img=null;
+  try{
+    const c=document.createElement('canvas');
+    if(/\.pdf$/i.test(f.name)){
+      const page=await (await pdfjsLib.getDocument({data:await f.arrayBuffer()}).promise).getPage(1);
+      const vp=page.getViewport({scale:2000/page.getViewport({scale:1}).width});
+      c.width=vp.width;c.height=vp.height;
+      await page.render({canvasContext:c.getContext('2d'),viewport:vp}).promise;
+      await findTags(page,vp);
+    }else{
+      const i=await createImageBitmap(f),k=Math.min(1,2000/i.width);
+      c.width=i.width*k;c.height=i.height*k;
+      const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,c.width,c.height);g.drawImage(i,0,0,c.width,c.height);
+    }
+    img=c;$('manual').hidden=boxes.length>0;
+    say(boxes.length?'Found tags: '+boxes.map(b=>b.key).join(', '):'Mark each tag on the preview.');
+    preview();
+  }catch(err){say('Could not read that design. Try a PNG or JPG.')}
+};
+$('sheet').onchange=async e=>{
+  const f=e.target.files[0];if(!f)return;
+  try{
+    const wb=XLSX.read(await f.arrayBuffer());
+    rows=XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]],{defval:'',raw:false});
+    say(`${rows.length} people loaded.`);pos=0;show();
+  }catch(err){say('Could not read that sheet.')}
+};
+$('font').onchange=()=>preview();
+const point=e=>{const r=cv.getBoundingClientRect();return[(e.clientX-r.left)*cv.width/r.width,(e.clientY-r.top)*cv.height/r.height]};
+cv.onpointerdown=e=>{if(!$('manual').hidden){start=point(e);cv.setPointerCapture(e.pointerId)}};
+cv.onpointerup=e=>{
+  if(!start)return;
+  const [x,y]=point(e),b={key:$('tag').value,x:Math.round(Math.min(x,start[0])),y:Math.round(Math.min(y,start[1])),w:Math.round(Math.abs(x-start[0])),h:Math.round(Math.abs(y-start[1]))};
+  start=null;if(b.w<10||b.h<8)return;
+  boxes=boxes.filter(o=>o.key!==b.key).concat(b);
+  $('tag').selectedIndex=(($('tag').selectedIndex+1)%3);preview();
+};
+$('clear').onclick=()=>{boxes=[];preview(true)};
+const dl=window.claude?.use?window.claude.use('downloads'):Promise.resolve(undefined);
+$('zip').onclick=async()=>{
+  if(busy)return;
+  if(!img||!rows.length||!boxes.length)return say('Upload both files and mark the tags first.');
+  const missing=boxes.filter(b=>!Object.keys(rows[0]).some(h=>norm(h)===norm(b.key)));
+  if(missing.length)return say('No Excel column for: '+missing.map(b=>b.key).join(', '));
+  busy=true;
+  try{
+    await document.fonts.load(`40px "${$('font').value}"`).catch(()=>{});
+    const z=new JSZip(),c=document.createElement('canvas');
+    for(let i=0;i<rows.length;i++){
+      say(`Making ${i+1} of ${rows.length}…`);$('bar').style.width=`${(i+1)/rows.length*100}%`;await new Promise(r=>setTimeout(r));
+      draw(c,rows[i]);
+      const w=c.width*.42,h=c.height*.42;
+      const pdf=new jspdf.jsPDF({unit:'pt',format:[w,h],orientation:w>h?'l':'p'});
+      pdf.addImage(c.toDataURL('image/jpeg',.92),'JPEG',0,0,w,h);
+      const name=value(rows[i],'name').replace(/[\\/:*?"<>|]+/g,'')||'certificate';
+      z.file(`${i+1} ${name}.pdf`,pdf.output('arraybuffer'));
+    }
+    const blob=await z.generateAsync({type:'blob'}),d=await dl;
+    if(d)await d.save({filename:'certificates.zip',data:blob});
+    else if(d===undefined){const a=document.createElement('a');a.href=URL.createObjectURL(blob);a.download='certificates.zip';a.click()}
+    else throw new Error('downloads are not available here');
+    say('certificates.zip is ready.');
+  }catch(err){say('Download did not finish: '+(err.message||err.code))}
+  busy=false;
+};
+let pos=0;
+const show=()=>{$('who').textContent=rows.length?`${pos+1} of ${rows.length}`:'No people yet';preview()};
+$('prev').onclick=()=>{pos=Math.max(0,pos-1);show()};
+$('next').onclick=()=>{pos=Math.max(0,Math.min(rows.length-1,pos+1));show()};
+for(const id of ['design','sheet']){
+  const input=$(id),z=input.parentElement;
+  z.ondragover=e=>{e.preventDefault();z.classList.add('over')};
+  z.ondragleave=()=>z.classList.remove('over');
+  z.ondrop=e=>{e.preventDefault();z.classList.remove('over');input.files=e.dataTransfer.files;input.dispatchEvent(new Event('change'))};
+  input.addEventListener('change',()=>z.classList.toggle('done',input.files.length>0));
+}
+if(matchMedia('(hover:hover) and (prefers-reduced-motion:no-preference)').matches){
+  cv.addEventListener('pointermove',e=>{if(!$('manual').hidden)return;const r=cv.getBoundingClientRect();cv.style.transform=`rotateY(${((e.clientX-r.left)/r.width-.5)*8}deg) rotateX(${(.5-(e.clientY-r.top)/r.height)*8}deg)`});
+  cv.addEventListener('pointerleave',()=>cv.style.transform='');
+}
+</script>
+</body>
+</html>
